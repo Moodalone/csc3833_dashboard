@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 CSC3833 – Global Economic Dashboard
-Target layout ~1920 x 1080 via explicit child sizes (no horizontal scroll).
+1920×1080. Four views + KPI row. No nested concats (fixes VConcatChart/hconcat error).
 """
 
 import os
@@ -9,27 +9,28 @@ import numpy as np
 import pandas as pd
 import altair as alt
 
-# ========== Layout constants (tuned to 1920x1080) ==========
+# ======= Fixed layout for 1920×1080 =======
 PAD_LR = 10
 PAD_TB = 10
 COL_SPACING = 20
 ROW_SPACING = 10
 
-# Width: 2*COL_W + COL_SPACING + 2*PAD_LR ≈ 1920  -> COL_W = 940
+# Width: 2*COL_W + COL_SPACING + 2*PAD_LR = 1920  -> COL_W = 940
 COL_W = 940
 
-# Height: TITLE_H + SUB_H + TOP_H + ROW_SPACING + BOT_H + 2*PAD_TB ≈ 1080
+# Height: TITLE(40) + SUB(24) + KPI(50) + ROW(10) + TOP(420) + ROW(10) + BOT(506) + PAD(20) = 1080
 TITLE_H = 40
 SUB_H   = 24
-TOP_H   = 450
-BOT_H   = 536
+KPI_H   = 50
+TOP_H   = 420
+BOT_H   = 506
 
 H_MAP = TOP_H
 H_HEAT = TOP_H
 H_SCATTER = BOT_H
 H_RANK = BOT_H
 
-# ========== CSV resolution ==========
+# ======= CSV resolution =======
 base = os.path.dirname(__file__)
 candidates = [
     os.environ.get("ECON_CSV"),
@@ -44,11 +45,11 @@ if not CSV:
     )
 OUT_HTML = os.path.join(base, "dashboard.html")
 
-# ========== Altair config ==========
+# ======= Altair =======
 alt.data_transformers.disable_max_rows()
 alt.theme.enable("opaque")
 
-# ========== Load & normalize ==========
+# ======= Load & normalize =======
 print(f"[ok] reading: {CSV}")
 df = pd.read_csv(CSV)
 df.columns = [c.strip() for c in df.columns]
@@ -119,14 +120,71 @@ keep = [c for c in [
 ] if c]
 wdf = df[keep].copy()
 
+# ======= Selections =======
 region_sel = alt.selection_point(fields=[COL_REGION], bind='legend') if COL_REGION else None
-tooltip = [c for c in [
+brush = alt.selection_interval(encodings=['x', 'y'])
+
+tooltip_cols = [c for c in [
     COL_COUNTRY, COL_ISO2, COL_REGION, COL_SUBREG, "GDP_per_capita",
     COL_GDP, COL_POP, COL_INFL, COL_UNEMP, COL_DEBT_GDP, COL_GDP_GROW, COL_TAXREV, COL_HEALTH_G
 ] if c and c in wdf.columns]
 
-# ========== Panels ==========
-# Map (or bar fallback)
+# ======= Title + subtitle =======
+title = (
+    alt.Chart(pd.DataFrame({"t": ["Global Economic Dashboard"]}))
+      .mark_text(align="left", baseline="top", fontSize=18, fontWeight="bold")
+      .encode(text="t")
+      .properties(height=TITLE_H, width=COL_W*2)
+)
+subtitle = (
+    alt.Chart(pd.DataFrame({"t": ["Filter by region (legend). Brush the scatter to focus the ranking."]}))
+      .mark_text(align="left", baseline="top", fontSize=12)
+      .encode(text="t")
+      .properties(height=SUB_H, width=COL_W*2)
+)
+
+# ======= KPI row (single layered chart; no hconcat) =======
+def kpi_layer(x_px, title_txt, agg_expr, fmt=None):
+    base = alt.Chart(wdf).transform_filter(
+        brush
+    ).transform_filter(
+        region_sel if region_sel else alt.datum
+    ).transform_aggregate(
+        value=agg_expr
+    )
+
+    title_mark = alt.Chart(pd.DataFrame({"t":[title_txt]})).mark_text(
+        align='left', baseline='top', fontSize=11, opacity=0.8
+    ).encode(
+        text='t:N',
+        x=alt.value(x_px),
+        y=alt.value(12)
+    )
+
+    value_mark = base.mark_text(
+        align='left', baseline='bottom', fontSize=18, fontWeight='bold'
+    ).encode(
+        text=alt.Text('value:Q', format=fmt) if fmt else alt.Text('value:Q'),
+        x=alt.value(x_px),
+        y=alt.value(44)
+    )
+    return alt.layer(title_mark, value_mark)
+
+kpi_x1 = 0
+kpi_x2 = int((COL_W*2)/3)
+kpi_x3 = int((COL_W*2)*2/3)
+
+median_y_title = "Median Inflation" if INFL_CAPPED else ("Median Debt/GDP" if DEBT_CAPPED else "Median Y")
+median_y_field = INFL_CAPPED or DEBT_CAPPED or "GDP_per_capita"
+
+kpi_row = alt.layer(
+    kpi_layer(kpi_x1, "Countries selected", "count()", fmt=","),
+    kpi_layer(kpi_x2, "Median GDP per capita", f"median({GDPPC_CAPPED or 'GDP_per_capita'})", fmt=",.1f"),
+    kpi_layer(kpi_x3, median_y_title, f"median({median_y_field})", fmt=",.1f"),
+).properties(width=COL_W*2, height=KPI_H)
+
+# ======= Views =======
+# Map
 if COL_LAT and COL_LON:
     map_base = alt.Chart(wdf).mark_circle().encode(
         longitude=alt.Longitude(COL_LON),
@@ -137,7 +195,7 @@ if COL_LAT and COL_LON:
         color=alt.Color((GDPPC_CAPPED or "GDP_per_capita"),
                         title="GDP per capita (capped)" if GDPPC_CAPPED else "GDP per capita",
                         scale=alt.Scale(scheme='blues')),
-        tooltip=tooltip
+        tooltip=tooltip_cols
     ).properties(height=H_MAP, width=COL_W)
     map_chart = map_base.add_params(region_sel).transform_filter(region_sel) if region_sel else map_base
 else:
@@ -145,14 +203,12 @@ else:
         x=alt.X(f"{(GDPPC_CAPPED or 'GDP_per_capita')}:Q", title="GDP per capita"),
         y=alt.Y(f"{COL_COUNTRY}:N", sort='-x', title=None),
         color=alt.Color(f"{COL_REGION}:N") if COL_REGION else alt.value("#888"),
-        tooltip=tooltip
+        tooltip=tooltip_cols
     ).properties(height=H_MAP, width=COL_W)
 
-# Scatter (brush)
+# Scatter
 x_field = GDPPC_CAPPED or "GDP_per_capita"
 y_field = INFL_CAPPED or DEBT_CAPPED or (COL_GDP_GROW if (COL_GDP_GROW and COL_GDP_GROW in wdf.columns) else None)
-brush = alt.selection_interval(encodings=['x', 'y'])
-
 if y_field:
     scatter = alt.Chart(wdf).mark_circle().encode(
         x=alt.X(f"{x_field}:Q", title="GDP per capita"),
@@ -161,7 +217,7 @@ if y_field:
                        "Debt/GDP (capped)" if y_field == DEBT_CAPPED else y_field)),
         size=alt.Size((POP_CAPPED or COL_POP) if (POP_CAPPED or COL_POP) else alt.value(50), legend=None),
         color=alt.condition(brush, alt.Color(f"{COL_REGION}:N") if COL_REGION else alt.value("#4C78A8"), alt.value("lightgray")),
-        tooltip=tooltip
+        tooltip=tooltip_cols
     ).add_params(brush).properties(height=H_SCATTER, width=COL_W)
     scatter = scatter.add_params(region_sel).transform_filter(region_sel) if region_sel else scatter
 else:
@@ -170,14 +226,16 @@ else:
             x=alt.X(f"{COL_GDP}:Q", title="GDP"),
             y=alt.Y(f"{(POP_CAPPED or COL_POP)}:Q", title="Population"),
             color=alt.Color(f"{COL_REGION}:N") if COL_REGION else alt.value("#4C78A8"),
-            tooltip=tooltip
+            tooltip=tooltip_cols
         ).properties(height=H_SCATTER, width=COL_W)
     else:
-        scatter = alt.Chart(pd.DataFrame({"msg":["Missing numeric columns for scatter."]})).mark_text().encode(text="msg").properties(width=COL_W)
+        scatter = alt.Chart(pd.DataFrame({"msg":["Missing numeric columns for scatter."]})).mark_text().encode(text="msg").properties(width=COL_W, height=H_SCATTER)
 
 # Ranking
 rank_field = x_field
-rank = alt.Chart(wdf).transform_filter(brush).transform_window(
+rank = alt.Chart(wdf).transform_filter(brush).transform_filter(
+    region_sel if region_sel else alt.datum
+).transform_window(
     rank='rank()', sort=[alt.SortField(rank_field, order='descending')]
 ).transform_filter(alt.datum.rank <= 20).mark_bar().encode(
     x=alt.X(f"{rank_field}:Q", title="GDP per capita"),
@@ -202,27 +260,14 @@ if len(num_cols) >= 3:
 else:
     heat = alt.Chart(pd.DataFrame({"msg":["Not enough numeric columns for correlation."]})).mark_text().encode(text="msg").properties(width=COL_W, height=H_HEAT)
 
-# Title + subtitle (fixed heights)
-title = (
-    alt.Chart(pd.DataFrame({"t": ["Global Economic Dashboard"]}))
-      .mark_text(align="left", baseline="top", fontSize=18, fontWeight="bold")
-      .encode(text="t")
-      .properties(height=TITLE_H, width=COL_W*2)
-)
-subtitle = (
-    alt.Chart(pd.DataFrame({"t": ["Filter by region (legend). Brush the scatter to focus the ranking."]}))
-      .mark_text(align="left", baseline="top", fontSize=12)
-      .encode(text="t")
-      .properties(height=SUB_H, width=COL_W*2)
-)
-
-# ========== Compose (explicit sizes on children; no autosize override) ==========
-top_row = map_chart | heat
-bottom_row = scatter | rank
+# ======= Compose (explicit sizes; no autosize override) =======
+top_row    = map_chart | heat
+bottom_row = scatter   | rank
 
 dashboard = alt.vconcat(
     title,
     subtitle,
+    kpi_row,
     top_row.resolve_scale(color='independent'),
     bottom_row.resolve_scale(color='independent'),
     spacing=ROW_SPACING
