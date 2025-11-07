@@ -193,9 +193,7 @@ except ImportError:
     vdata = None
 
 def world_topo_values():
-    if vdata is None:
-        raise RuntimeError("Install vega_datasets: pip install vega_datasets")
-    obj = vdata.world_110m()  # can be a dict OR a local path depending on version
+    obj = vdata.world_110m()        # dict or path depending on version
     if isinstance(obj, dict):
         return obj
     if isinstance(obj, str):
@@ -206,17 +204,48 @@ def world_topo_values():
 
 world_values = world_topo_values()
 
-# Basemap (country outlines) — TopoJSON 'countries' feature
+# 1) Basemap
 world_bg = (
     alt.Chart(
-        alt.Data(
-            values=world_values,
-            format=alt.DataFormat(type='topojson', feature='countries')
-        )
+        alt.Data(values=world_values, format=alt.DataFormat(type="topojson", feature="countries"))
     )
-    .mark_geoshape(fill="#f6f6f6", stroke="#cfcfcf", strokeWidth=0.5)
+    .mark_geoshape(fill="#e8eef6", stroke="#bfc7d1", strokeWidth=0.6)
     .properties(width=COL_W*2, height=MAP_H)
 )
+
+# 2) Bubbles (your data)
+bubbles = (
+    alt.Chart(wdf)
+      .mark_circle(opacity=0.85, stroke="#ffffff", strokeWidth=0.5)
+      .encode(
+          longitude=alt.Longitude(COL_LON),
+          latitude=alt.Latitude(COL_LAT),
+          size=alt.Size((POP_CAPPED or COL_POP) if (POP_CAPPED or COL_POP) else alt.value(30),
+                        title="Population (capped)"),
+          color=alt.Color((GDPPC_CAPPED or "GDP_per_capita"),
+                          title="GDP per capita (k USD)",
+                          scale=alt.Scale(scheme="blues")),
+          tooltip=[
+              alt.Tooltip(f"{COL_COUNTRY}:N", title="Country"),
+              alt.Tooltip(f"{COL_REGION}:N",  title="Region"),
+              alt.Tooltip(f"{(GDPPC_CAPPED or 'GDP_per_capita')}:Q", title="GDP pc (k USD)", format=",.0f"),
+              alt.Tooltip(f"{(POP_CAPPED or COL_POP)}:Q", title="Population", format=",")
+          ],
+      )
+)
+if region_sel:
+    bubbles = bubbles.add_params(region_sel).transform_filter(region_sel)
+
+# 3) Graticule (optional grid)
+graticule = (
+    alt.Chart(alt.graticule())
+      .mark_geoshape(stroke="#dfe5ec", strokeWidth=0.5, fill=None)
+      .properties(width=COL_W*2, height=MAP_H)
+)
+
+# 4) Layer and project
+map_chart = alt.layer(world_bg, graticule, bubbles).project(type="equalEarth").properties(width=COL_W*2, height=MAP_H)
+
 
 
 
@@ -297,8 +326,12 @@ dashboard = alt.vconcat(
 ).configure_concat(
     spacing=COL_SPACING
 ).configure(
-    padding={"left": PAD_LR, "right": PAD_LR, "top": PAD_TB, "bottom": PAD_TB}
+    padding={"left": PAD_LR, "right": PAD_LR, "top": PAD_TB, "bottom": PAD_TB},
+).configure(
+    padding={"left": PAD_LR, "right": PAD_LR, "top": PAD_TB, "bottom": PAD_TB},
+    background="#fbfdff"   # subtle ocean tone
 )
+
 
 # Save (no toolbar; 1x scale)
 os.makedirs(os.path.dirname(OUT_HTML), exist_ok=True)
