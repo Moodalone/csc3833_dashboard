@@ -4,7 +4,6 @@ CSC3833 – Global Economic Dashboard (3 views)
 1920×1080. KPI row + Map (full width) + Scatter + Top-20 Ranking.
 No nested concats; works on Altair v5.*
 """
-import json
 import os
 import numpy as np
 import pandas as pd
@@ -19,13 +18,12 @@ ROW_SPACING = 10
 # Width math: 2*COL_W + COL_SPACING + 2*PAD_LR = 1920  -> COL_W = 940
 COL_W = 940
 
-# Height: TITLE(40) + SUB(24) + KPI(50) + ROW(10) + MAP(460) + ROW(10) + BOT(486) + PAD(20) = 1100
-# We slightly compress BOT to hit ~1080 exactly.
+# Height: TITLE(40) + SUB(24) + KPI(50) + ROW(10) + MAP(470) + ROW(10) + BOT(466) = ~1070 + padding
 TITLE_H = 40
 SUB_H   = 24
 KPI_H   = 50
-MAP_H   = 470   # full-width map gets extra height
-BOT_H   = 466   # scatter & ranking height
+MAP_H   = 470
+BOT_H   = 466
 
 # ======= CSV resolution =======
 base = os.path.dirname(__file__)
@@ -182,18 +180,16 @@ kpi_row = alt.layer(
     kpi_layer(kpi_x3, median_y_title, f"median({median_y_field})", fmt=",.1f", suffix=median_y_unit),
 ).properties(width=COL_W*2, height=KPI_H)
 
-# ======= Views =======
-# Map (full width)
-# Map (full width) with vector basemap (Natural Earth) + bubbles
-import json
-# Map (full width) with vector basemap (Natural Earth) + bubbles
+# ======= Map (full width) with vector basemap + graticule + bubbles =======
 try:
     from vega_datasets import data as vdata
 except ImportError:
     vdata = None
 
 def world_topo_values():
-    obj = vdata.world_110m()        # dict or path depending on version
+    if vdata is None:
+        raise RuntimeError("Install vega_datasets: pip install vega_datasets")
+    obj = vdata.world_110m()  # dict or path depending on version
     if isinstance(obj, dict):
         return obj
     if isinstance(obj, str):
@@ -213,7 +209,7 @@ world_bg = (
     .properties(width=COL_W*2, height=MAP_H)
 )
 
-# 2) Bubbles (your data)
+# 2) Bubbles
 bubbles = (
     alt.Chart(wdf)
       .mark_circle(opacity=0.85, stroke="#ffffff", strokeWidth=0.5)
@@ -236,50 +232,20 @@ bubbles = (
 if region_sel:
     bubbles = bubbles.add_params(region_sel).transform_filter(region_sel)
 
-# 3) Graticule (optional grid)
+# 3) Graticule
 graticule = (
     alt.Chart(alt.graticule())
       .mark_geoshape(stroke="#dfe5ec", strokeWidth=0.5, fill=None)
       .properties(width=COL_W*2, height=MAP_H)
 )
 
-# 4) Layer and project
+# 4) Layer + projection
 map_chart = alt.layer(world_bg, graticule, bubbles).project(type="equalEarth").properties(width=COL_W*2, height=MAP_H)
 
-
-
-
-# Bubbles on top (your data)
-bubbles = (
-    alt.Chart(wdf)
-      .mark_circle(opacity=0.85, stroke="#ffffff", strokeWidth=0.5)
-      .encode(
-          longitude=alt.Longitude(COL_LON),
-          latitude=alt.Latitude(COL_LAT),
-          size=alt.Size((POP_CAPPED or COL_POP) if (POP_CAPPED or COL_POP) else alt.value(30),
-                        title="Population (capped)"),
-          color=alt.Color((GDPPC_CAPPED or "GDP_per_capita"),
-                          title="GDP per capita (k USD)",
-                          scale=alt.Scale(scheme="blues")),
-          tooltip=[
-              alt.Tooltip(f"{COL_COUNTRY}:N", title="Country"),
-              alt.Tooltip(f"{COL_REGION}:N",  title="Region"),
-              alt.Tooltip(f"{(GDPPC_CAPPED or 'GDP_per_capita')}:Q", title="GDP pc (k USD)", format=",.0f"),
-              alt.Tooltip(f"{(POP_CAPPED or COL_POP)}:Q", title="Population", format=",")
-          ],
-      )
-)
-
-if region_sel:
-    bubbles = bubbles.add_params(region_sel).transform_filter(region_sel)
-
-# Layer and set projection (Equal Earth)
-map_chart = alt.layer(world_bg, bubbles).project(type="equalEarth").properties(width=COL_W*2, height=MAP_H)
-
-
-# Scatter (left)
+# ======= Scatter (left) =======
 x_field = GDPPC_CAPPED or "GDP_per_capita"
 y_field = INFL_CAPPED or DEBT_CAPPED or (COL_GDP_GROW if (COL_GDP_GROW and COL_GDP_GROW in wdf.columns) else None)
+
 if y_field:
     scatter = alt.Chart(wdf).mark_circle().encode(
         x=alt.X(f"{x_field}:Q", title="GDP per capita"),
@@ -290,13 +256,14 @@ if y_field:
         color=alt.condition(brush, alt.Color(f"{COL_REGION}:N") if COL_REGION else alt.value("#4C78A8"), alt.value("lightgray")),
         tooltip=tooltip_cols
     ).add_params(brush).properties(height=BOT_H, width=COL_W)
-    scatter = scatter.add_params(region_sel).transform_filter(region_sel) if region_sel else scatter
+    if region_sel:
+        scatter = scatter.add_params(region_sel).transform_filter(region_sel)
 else:
     scatter = alt.Chart(pd.DataFrame({"msg":["Missing numeric columns for scatter."]})).mark_text().encode(
         text="msg"
     ).properties(width=COL_W, height=BOT_H)
 
-# Ranking (right)
+# ======= Ranking (right) =======
 rank_field = x_field
 rank = alt.Chart(wdf).transform_filter(brush).transform_filter(
     region_sel if region_sel else alt.datum
@@ -327,11 +294,8 @@ dashboard = alt.vconcat(
     spacing=COL_SPACING
 ).configure(
     padding={"left": PAD_LR, "right": PAD_LR, "top": PAD_TB, "bottom": PAD_TB},
-).configure(
-    padding={"left": PAD_LR, "right": PAD_LR, "top": PAD_TB, "bottom": PAD_TB},
     background="#fbfdff"   # subtle ocean tone
 )
-
 
 # Save (no toolbar; 1x scale)
 os.makedirs(os.path.dirname(OUT_HTML), exist_ok=True)
