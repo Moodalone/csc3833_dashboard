@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">
+  <rect x="0" y="0" width="1280" height="720" fill="white" stroke="black"/>
+  <text x="20" y="40" font-size="24">Prototype A — 2x2 grid: Map + Heatmap / Scatter + Ranking</text>
+  <rect x="20" y="60" width="610" height="300" fill="none" stroke="black"/>
+  <text x="30" y="85" font-size="16">[Map bubbles: size=Population, color=GDP per capita, legend=Region]</text>
+  <rect x="650" y="60" width="610" height="300" fill="none" stroke="black"/>
+  <text x="660" y="85" font-size="16">[Correlation heatmap of numeric indicators]</text>
+  <rect x="20" y="380" width="610" height="300" fill="none" stroke="black"/>
+  <text x="30" y="405" font-size="16">[Scatter: GDP pc vs Inflation/Debt, brush selection]</text>
+  <rect x="650" y="380" width="610" height="300" fill="none" stroke="black"/>
+  <text x="660" y="405" font-size="16">[Top-20 bar chart filtered by brush]</text>
+</svg>
