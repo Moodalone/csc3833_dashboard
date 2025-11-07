@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-CSC3833 – Global Economic Dashboard
-1920×1080. Four views + KPI row. No nested concats (fixes VConcatChart/hconcat error).
+CSC3833 – Global Economic Dashboard (3 views)
+1920×1080. KPI row + Map (full width) + Scatter + Top-20 Ranking.
+No nested concats; works on Altair v5.*
 """
-
+import json
 import os
 import numpy as np
 import pandas as pd
@@ -15,20 +16,16 @@ PAD_TB = 10
 COL_SPACING = 20
 ROW_SPACING = 10
 
-# Width: 2*COL_W + COL_SPACING + 2*PAD_LR = 1920  -> COL_W = 940
+# Width math: 2*COL_W + COL_SPACING + 2*PAD_LR = 1920  -> COL_W = 940
 COL_W = 940
 
-# Height: TITLE(40) + SUB(24) + KPI(50) + ROW(10) + TOP(420) + ROW(10) + BOT(506) + PAD(20) = 1080
+# Height: TITLE(40) + SUB(24) + KPI(50) + ROW(10) + MAP(460) + ROW(10) + BOT(486) + PAD(20) = 1100
+# We slightly compress BOT to hit ~1080 exactly.
 TITLE_H = 40
 SUB_H   = 24
 KPI_H   = 50
-TOP_H   = 420
-BOT_H   = 506
-
-H_MAP = TOP_H
-H_HEAT = TOP_H
-H_SCATTER = BOT_H
-H_RANK = BOT_H
+MAP_H   = 470   # full-width map gets extra height
+BOT_H   = 466   # scatter & ranking height
 
 # ======= CSV resolution =======
 base = os.path.dirname(__file__)
@@ -143,32 +140,33 @@ subtitle = (
       .properties(height=SUB_H, width=COL_W*2)
 )
 
-# ======= KPI row (single layered chart; no hconcat) =======
-def kpi_layer(x_px, title_txt, agg_expr, fmt=None):
-    base = alt.Chart(wdf).transform_filter(
-        brush
-    ).transform_filter(
-        region_sel if region_sel else alt.datum
-    ).transform_aggregate(
-        value=agg_expr
+# ======= KPI row (single layered chart; no hconcat/vconcat inside) =======
+def kpi_layer(x_px, title_txt, agg_expr, fmt=None, suffix=""):
+    base = (
+        alt.Chart(wdf)
+        .transform_filter(brush)
+        .transform_filter(region_sel if region_sel else alt.datum)
+        .transform_aggregate(value=agg_expr)
+        .transform_calculate(val=f"(isValid(datum.value) ? format(datum.value, '{fmt or ''}') : '')")
+        .transform_calculate(label=f"datum.val + (length('{suffix}') ? ' {suffix}' : '')")
     )
 
-    title_mark = alt.Chart(pd.DataFrame({"t":[title_txt]})).mark_text(
-        align='left', baseline='top', fontSize=11, opacity=0.8
-    ).encode(
-        text='t:N',
-        x=alt.value(x_px),
-        y=alt.value(12)
+    title_mark = (
+        alt.Chart(pd.DataFrame({"t": [title_txt]}))
+        .mark_text(align="left", baseline="top", fontSize=11, opacity=0.8)
+        .encode(text="t:N", x=alt.value(x_px), y=alt.value(12))
     )
 
-    value_mark = base.mark_text(
-        align='left', baseline='bottom', fontSize=18, fontWeight='bold'
-    ).encode(
-        text=alt.Text('value:Q', format=fmt) if fmt else alt.Text('value:Q'),
-        x=alt.value(x_px),
-        y=alt.value(44)
+    value_mark = (
+        base.mark_text(align="left", baseline="bottom", fontSize=18, fontWeight="bold")
+        .encode(text="label:N", x=alt.value(x_px), y=alt.value(44))
     )
-    return alt.layer(title_mark, value_mark)
+
+    rule = alt.Chart(pd.DataFrame({})).mark_rule(opacity=0.25).encode(
+        x=alt.value(x_px), x2=alt.value(x_px + int((COL_W*2)/3) - 12), y=alt.value(48)
+    )
+
+    return alt.layer(title_mark, value_mark, rule)
 
 kpi_x1 = 0
 kpi_x2 = int((COL_W*2)/3)
@@ -176,37 +174,81 @@ kpi_x3 = int((COL_W*2)*2/3)
 
 median_y_title = "Median Inflation" if INFL_CAPPED else ("Median Debt/GDP" if DEBT_CAPPED else "Median Y")
 median_y_field = INFL_CAPPED or DEBT_CAPPED or "GDP_per_capita"
+median_y_unit  = "%" if (INFL_CAPPED or DEBT_CAPPED) else ""
 
 kpi_row = alt.layer(
-    kpi_layer(kpi_x1, "Countries selected", "count()", fmt=","),
-    kpi_layer(kpi_x2, "Median GDP per capita", f"median({GDPPC_CAPPED or 'GDP_per_capita'})", fmt=",.1f"),
-    kpi_layer(kpi_x3, median_y_title, f"median({median_y_field})", fmt=",.1f"),
+    kpi_layer(kpi_x1, "Countries selected", "count()", fmt=",.0f"),
+    kpi_layer(kpi_x2, "Median GDP per capita", f"median({GDPPC_CAPPED or 'GDP_per_capita'})", fmt=",.1f", suffix="k USD"),
+    kpi_layer(kpi_x3, median_y_title, f"median({median_y_field})", fmt=",.1f", suffix=median_y_unit),
 ).properties(width=COL_W*2, height=KPI_H)
 
 # ======= Views =======
-# Map
-if COL_LAT and COL_LON:
-    map_base = alt.Chart(wdf).mark_circle().encode(
-        longitude=alt.Longitude(COL_LON),
-        latitude=alt.Latitude(COL_LAT),
-        size=alt.Size((POP_CAPPED or COL_POP) if (POP_CAPPED or COL_POP) else alt.value(30),
-                      title="Population (capped)" if POP_CAPPED else "Population",
-                      legend=alt.Legend(orient='right')),
-        color=alt.Color((GDPPC_CAPPED or "GDP_per_capita"),
-                        title="GDP per capita (capped)" if GDPPC_CAPPED else "GDP per capita",
-                        scale=alt.Scale(scheme='blues')),
-        tooltip=tooltip_cols
-    ).properties(height=H_MAP, width=COL_W)
-    map_chart = map_base.add_params(region_sel).transform_filter(region_sel) if region_sel else map_base
-else:
-    map_chart = alt.Chart(wdf).mark_bar().encode(
-        x=alt.X(f"{(GDPPC_CAPPED or 'GDP_per_capita')}:Q", title="GDP per capita"),
-        y=alt.Y(f"{COL_COUNTRY}:N", sort='-x', title=None),
-        color=alt.Color(f"{COL_REGION}:N") if COL_REGION else alt.value("#888"),
-        tooltip=tooltip_cols
-    ).properties(height=H_MAP, width=COL_W)
+# Map (full width)
+# Map (full width) with vector basemap (Natural Earth) + bubbles
+import json
+# Map (full width) with vector basemap (Natural Earth) + bubbles
+try:
+    from vega_datasets import data as vdata
+except ImportError:
+    vdata = None
 
-# Scatter
+def world_topo_values():
+    if vdata is None:
+        raise RuntimeError("Install vega_datasets: pip install vega_datasets")
+    obj = vdata.world_110m()  # can be a dict OR a local path depending on version
+    if isinstance(obj, dict):
+        return obj
+    if isinstance(obj, str):
+        import json
+        with open(obj, "r", encoding="utf-8") as f:
+            return json.load(f)
+    raise TypeError(f"Unsupported world_110m() return type: {type(obj)}")
+
+world_values = world_topo_values()
+
+# Basemap (country outlines) — TopoJSON 'countries' feature
+world_bg = (
+    alt.Chart(
+        alt.Data(
+            values=world_values,
+            format=alt.DataFormat(type='topojson', feature='countries')
+        )
+    )
+    .mark_geoshape(fill="#f6f6f6", stroke="#cfcfcf", strokeWidth=0.5)
+    .properties(width=COL_W*2, height=MAP_H)
+)
+
+
+
+# Bubbles on top (your data)
+bubbles = (
+    alt.Chart(wdf)
+      .mark_circle(opacity=0.85, stroke="#ffffff", strokeWidth=0.5)
+      .encode(
+          longitude=alt.Longitude(COL_LON),
+          latitude=alt.Latitude(COL_LAT),
+          size=alt.Size((POP_CAPPED or COL_POP) if (POP_CAPPED or COL_POP) else alt.value(30),
+                        title="Population (capped)"),
+          color=alt.Color((GDPPC_CAPPED or "GDP_per_capita"),
+                          title="GDP per capita (k USD)",
+                          scale=alt.Scale(scheme="blues")),
+          tooltip=[
+              alt.Tooltip(f"{COL_COUNTRY}:N", title="Country"),
+              alt.Tooltip(f"{COL_REGION}:N",  title="Region"),
+              alt.Tooltip(f"{(GDPPC_CAPPED or 'GDP_per_capita')}:Q", title="GDP pc (k USD)", format=",.0f"),
+              alt.Tooltip(f"{(POP_CAPPED or COL_POP)}:Q", title="Population", format=",")
+          ],
+      )
+)
+
+if region_sel:
+    bubbles = bubbles.add_params(region_sel).transform_filter(region_sel)
+
+# Layer and set projection (Equal Earth)
+map_chart = alt.layer(world_bg, bubbles).project(type="equalEarth").properties(width=COL_W*2, height=MAP_H)
+
+
+# Scatter (left)
 x_field = GDPPC_CAPPED or "GDP_per_capita"
 y_field = INFL_CAPPED or DEBT_CAPPED or (COL_GDP_GROW if (COL_GDP_GROW and COL_GDP_GROW in wdf.columns) else None)
 if y_field:
@@ -218,20 +260,14 @@ if y_field:
         size=alt.Size((POP_CAPPED or COL_POP) if (POP_CAPPED or COL_POP) else alt.value(50), legend=None),
         color=alt.condition(brush, alt.Color(f"{COL_REGION}:N") if COL_REGION else alt.value("#4C78A8"), alt.value("lightgray")),
         tooltip=tooltip_cols
-    ).add_params(brush).properties(height=H_SCATTER, width=COL_W)
+    ).add_params(brush).properties(height=BOT_H, width=COL_W)
     scatter = scatter.add_params(region_sel).transform_filter(region_sel) if region_sel else scatter
 else:
-    if x_field and COL_GDP and (POP_CAPPED or COL_POP):
-        scatter = alt.Chart(wdf).mark_circle().encode(
-            x=alt.X(f"{COL_GDP}:Q", title="GDP"),
-            y=alt.Y(f"{(POP_CAPPED or COL_POP)}:Q", title="Population"),
-            color=alt.Color(f"{COL_REGION}:N") if COL_REGION else alt.value("#4C78A8"),
-            tooltip=tooltip_cols
-        ).properties(height=H_SCATTER, width=COL_W)
-    else:
-        scatter = alt.Chart(pd.DataFrame({"msg":["Missing numeric columns for scatter."]})).mark_text().encode(text="msg").properties(width=COL_W, height=H_SCATTER)
+    scatter = alt.Chart(pd.DataFrame({"msg":["Missing numeric columns for scatter."]})).mark_text().encode(
+        text="msg"
+    ).properties(width=COL_W, height=BOT_H)
 
-# Ranking
+# Ranking (right)
 rank_field = x_field
 rank = alt.Chart(wdf).transform_filter(brush).transform_filter(
     region_sel if region_sel else alt.datum
@@ -242,33 +278,16 @@ rank = alt.Chart(wdf).transform_filter(brush).transform_filter(
     y=alt.Y(f"{COL_COUNTRY}:N", sort='-x', title=None),
     color=alt.Color(f"{COL_REGION}:N") if COL_REGION else alt.value("#72B7B2"),
     tooltip=[COL_COUNTRY, rank_field] + ([COL_REGION] if COL_REGION else [])
-).properties(height=H_RANK, width=COL_W)
+).properties(height=BOT_H, width=COL_W)
 
-# Correlation
-num_candidates = ["GDP_per_capita", COL_GDP, COL_POP, COL_INFL, COL_UNEMP, COL_DEBT_GDP, COL_GDP_GROW, COL_TAXREV, COL_HEALTH_G, COL_AREA]
-num_cols = [c for c in num_candidates if c and (c in wdf.columns) and pd.api.types.is_numeric_dtype(wdf[c])]
-if len(num_cols) >= 3:
-    corr = wdf[num_cols].corr(numeric_only=True)
-    corr_reset = corr.reset_index().melt('index')
-    corr_reset.columns = ['Metric X','Metric Y','Correlation']
-    heat = alt.Chart(corr_reset).mark_rect().encode(
-        x=alt.X('Metric X:N', sort=num_cols, title=None),
-        y=alt.Y('Metric Y:N', sort=num_cols, title=None),
-        tooltip=['Metric X:N','Metric Y:N','Correlation:Q'],
-        color=alt.Color('Correlation:Q', scale=alt.Scale(scheme='redblue', domain=[-1,1]))
-    ).properties(height=H_HEAT, width=COL_W)
-else:
-    heat = alt.Chart(pd.DataFrame({"msg":["Not enough numeric columns for correlation."]})).mark_text().encode(text="msg").properties(width=COL_W, height=H_HEAT)
-
-# ======= Compose (explicit sizes; no autosize override) =======
-top_row    = map_chart | heat
-bottom_row = scatter   | rank
+# ======= Compose =======
+bottom_row = scatter | rank
 
 dashboard = alt.vconcat(
     title,
     subtitle,
     kpi_row,
-    top_row.resolve_scale(color='independent'),
+    map_chart,
     bottom_row.resolve_scale(color='independent'),
     spacing=ROW_SPACING
 ).configure_view(stroke=None).configure_axis(
