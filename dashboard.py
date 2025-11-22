@@ -2,7 +2,7 @@
 """
 CSC3833 – Global Economic Dashboard (3 views + analytics)
 1920×1080. KPI row + Map + Scatter (trend & R²) + Top-20 Ranking.
-Altair v5.*
+Altair v5.*d
 """
 import os
 import numpy as np
