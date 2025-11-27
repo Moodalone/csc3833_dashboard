@@ -20,7 +20,7 @@ FULL_W = COL_W * 2
 TITLE_H = 36
 SUB_H   = 20
 KPI_H   = 56
-MAP_H   = 430
+MAP_H   = 500  # was 430 – map taller / visually larger
 BOT_H   = 368
 YLBL_H  = 24
 SC_CAP_H = 18
@@ -77,11 +77,18 @@ for col in [COL_LAT, COL_LON, COL_GDP, COL_POP, COL_INFL, COL_UNEMP, COL_DEBT_GD
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
 # -------- Derived --------
-if COL_GDP and COL_POP:
+# keep the original per-capita from the CSV if present
+if "GDP_per_capita" in df.columns:
+    # already in k USD
+    df["GDP_pc_k"] = df["GDP_per_capita"]
+elif COL_GDP and COL_POP:
+    # compute it if missing
     df["GDP_per_capita"] = np.where(df[COL_POP] > 0, df[COL_GDP] / df[COL_POP], np.nan)
+    df["GDP_pc_k"] = df["GDP_per_capita"]  # still k USD
 else:
     df["GDP_per_capita"] = np.nan
-df["GDP_pc_k"] = df["GDP_per_capita"] / 1000.0
+    df["GDP_pc_k"] = np.nan
+
 
 if COL_REGION and COL_REGION in df:
     df[COL_REGION] = df[COL_REGION].fillna("Unknown")
@@ -114,7 +121,15 @@ wdf = df[keep].copy()
 # ======= Selections & controls =======
 region_sel = alt.selection_point(fields=[COL_REGION], bind='legend') if COL_REGION else None
 brush = alt.selection_interval(encodings=['x', 'y'])
-pin_sel = alt.selection_point(name='Pin', fields=[COL_COUNTRY])
+pin_sel = alt.selection_point(
+    name='Pin',
+    fields=[COL_COUNTRY],
+    toggle=False,
+    empty='none',
+    clear='dblclick'   # double-click anywhere to clear
+)
+
+
 
 # BOUND PARAMS (bindings will render at top-level only)
 metric_fields = []
@@ -140,59 +155,120 @@ def qminmax(col, default=(0.0, 1.0)):
         return (lo, hi)
     return default
 
-GDP_LO, GDP_HI = qminmax("GDP_pc_k")
 POP_LO, POP_HI = qminmax(POP_CAPPED or COL_POP)
 INFL_LO, INFL_HI = qminmax("Inflation") if "Inflation" in wdf.columns else (0.0, 0.0)
 DEBT_LO, DEBT_HI = qminmax("Debt/GDP") if "Debt/GDP" in wdf.columns else (0.0, 0.0)
+# BUT for GDP per capita, use full min/max so Monaco / Liechtenstein aren’t cut off
+if "GDP_pc_k" in wdf.columns and wdf["GDP_pc_k"].notna().any():
+    GDP_LO = float(wdf["GDP_pc_k"].min())
+    GDP_HI = float(wdf["GDP_pc_k"].max())
+else:
+    GDP_LO, GDP_HI = 0.0, 1.0
 
 subreg_opts = ["All"]
 if COL_SUBREG and COL_SUBREG in wdf.columns:
     subreg_opts += sorted([str(v) for v in wdf[COL_SUBREG].dropna().unique()])
 subregion_param = alt.param(name="subregion", bind=alt.binding_select(name=" Subregion: ", options=subreg_opts), value=subreg_opts[0])
 
-gdp_min = alt.param(name="gdp_min",
-    bind=alt.binding_range(min=GDP_LO, max=GDP_HI, step=max(1e-9,(GDP_HI-GDP_LO)/100), name=" GDP pc (k USD) ≥ "),
-    value=GDP_LO)
-gdp_max = alt.param(name="gdp_max",
-    bind=alt.binding_range(min=GDP_LO, max=GDP_HI, step=max(1e-9,(GDP_HI-GDP_LO)/100), name=" GDP pc (k USD) ≤ "),
-    value=GDP_HI)
-pop_min = alt.param(name="pop_min",
-    bind=alt.binding_range(min=POP_LO, max=POP_HI, step=max(1e-9,(POP_HI-POP_LO)/100), name=" Population ≥ "),
-    value=POP_LO)
-infl_min = alt.param(name="infl_min",
-    bind=alt.binding_range(min=INFL_LO, max=(INFL_HI if INFL_HI>INFL_LO else INFL_LO+1),
-                           step=max(0.1,(INFL_HI-INFL_LO)/100), name=" Inflation ≥ "),
-    value=INFL_LO)
-infl_max = alt.param(name="infl_max",
-    bind=alt.binding_range(min=INFL_LO, max=(INFL_HI if INFL_HI>INFL_LO else INFL_LO+1),
-                           step=max(0.1,(INFL_HI-INFL_LO)/100), name=" Inflation ≤ "),
-    value=INFL_HI)
-debt_min = alt.param(name="debt_min",
-    bind=alt.binding_range(min=DEBT_LO, max=(DEBT_HI if DEBT_HI>DEBT_LO else DEBT_LO+1),
-                           step=max(0.1,(DEBT_HI-DEBT_LO)/100), name=" Debt/GDP ≥ "),
-    value=DEBT_LO)
-debt_max = alt.param(name="debt_max",
-    bind=alt.binding_range(min=DEBT_LO, max=(DEBT_HI if DEBT_HI>DEBT_LO else DEBT_LO+1),
-                           step=max(0.1,(DEBT_HI-DEBT_LO)/100), name=" Debt/GDP ≤ "),
-    value=DEBT_HI)
+gdp_min = alt.param(
+    name="gdp_min",
+    bind=alt.binding_range(
+        min=GDP_LO,
+        max=GDP_HI,
+        step=max(1e-9, (GDP_HI - GDP_LO) / 100),
+        name=" GDP pc (k USD) ≥ "
+    ),
+    value=GDP_LO
+)
+
+pop_min = alt.param(
+    name="pop_min",
+    bind=alt.binding_range(
+        min=0.0,                # start at 0, not POP_LO
+        max=POP_HI,
+        step=max(1e-9, (POP_HI - 0.0) / 100),
+        name=" Population ≥ "
+    ),
+    value=0.0                   # default: don’t filter by population
+)
+# Single sliders: only "≥" for Inflation and Debt/GDP
+infl_min = alt.param(
+    name="infl_min",
+    bind=alt.binding_range(
+        min=INFL_LO,
+        max=(INFL_HI if INFL_HI > INFL_LO else INFL_LO + 1),
+        step=max(0.1, (INFL_HI - INFL_LO) / 100),
+        name=" Inflation ≥ "
+    ),
+    value=INFL_LO
+)
+
+debt_min = alt.param(
+    name="debt_min",
+    bind=alt.binding_range(
+        min=DEBT_LO,
+        max=(DEBT_HI if DEBT_HI > DEBT_LO else DEBT_LO + 1),
+        step=max(0.1, (DEBT_HI - DEBT_LO) / 100),
+        name=" Debt/GDP ≥ "
+    ),
+    value=DEBT_LO
+)
+
 hide_tiny = alt.param(name="hide_tiny", bind=alt.binding_checkbox(name=" Hide very small populations"), value=False)
 
 def filter_expr():
-    pop_field = (POP_CAPPED or COL_POP)
+    pop_field  = (POP_CAPPED or COL_POP)
     infl_field = "Inflation" if "Inflation" in wdf.columns else None
     debt_field = "Debt/GDP" if "Debt/GDP" in wdf.columns else None
+
+    # population is in *millions* → 5.0 = 5 million
+    tiny_thresh = 5.0
+
     parts = [
-        (f"({subregion_param.name} == 'All' || datum['{COL_SUBREG}'] == {subregion_param.name})" if COL_SUBREG else "true"),
-        f"(toNumber(datum['GDP_pc_k']) >= {gdp_min.name} && toNumber(datum['GDP_pc_k']) <= {gdp_max.name})",
-        f"(toNumber(datum['{pop_field}']) >= {pop_min.name})",
-        f"(!{hide_tiny.name} || toNumber(datum['{pop_field}']) >= {max(1e5, POP_LO)})",
+        # Subregion filter
+        (f"({subregion_param.name} == 'All' || datum['{COL_SUBREG}'] == {subregion_param.name})"
+         if COL_SUBREG else "true"),
+
+        # GDP per capita range (only if valid)
+        # GDP per capita lower bound (only if valid)
+        (
+            "isValid(datum['GDP_pc_k']) && "
+            f"toNumber(datum['GDP_pc_k']) >= {gdp_min.name}"
+        ),
+
+        # Population minimum (only if valid)
+        (
+            f"isValid(datum['{pop_field}']) && "
+            f"toNumber(datum['{pop_field}']) >= {pop_min.name}"
+        ),
+
+        # Hide very small populations (only when checkbox is on AND value is valid)
+        (
+            f"(!{hide_tiny.name} || "
+            f"!isValid(datum['{pop_field}']) || "
+            f"toNumber(datum['{pop_field}']) >= {tiny_thresh})"
+        ),
     ]
+
+
+    # Inflation filter — keep rows with valid Inflation >= infl_min
+    # Inflation filter — skip rows with missing Inflation
     if infl_field:
-        parts += [f"(toNumber(datum['{infl_field}']) >= {infl_min.name} && toNumber(datum['{infl_field}']) <= {infl_max.name})"]
+        parts += [(
+            f"(!isValid(datum['{infl_field}']) || "
+            f" toNumber(datum['{infl_field}']) >= {infl_min.name})"
+        )]
+
+    # Debt/GDP filter — skip rows with missing Debt/GDP
     if debt_field:
-        parts += [f"(toNumber(datum['{debt_field}']) >= {debt_min.name} && toNumber(datum['{debt_field}']) <= {debt_max.name})"]
+        parts += [(
+            f"(!isValid(datum['{debt_field}']) || "
+            f" toNumber(datum['{debt_field}']) >= {debt_min.name})"
+        )]
+
     expr = " && ".join(parts)
     return f"({reset_toggle.name} ? true : ({expr}))"
+
 fold_chart = (
     alt.Chart(wdf)
       .transform_fold(metric_fields, as_=['metric','y'])
@@ -201,6 +277,8 @@ fold_chart = (
           xval=f"({log_sel.name} && toNumber(datum['GDP_pc_k'])>0 ? log(datum['GDP_pc_k']) : datum['GDP_pc_k'])"
       )
 )
+VALID_METRIC_FILTER = "isValid(datum.y) && isFinite(datum.y)"
+
 
 # ======= Title + subtitle =======
 CENTER_X = COL_W  # half of full width
@@ -396,19 +474,43 @@ bubbles_map = (
           latitude=alt.Latitude(COL_LAT),
           size=alt.Size((POP_CAPPED or COL_POP) if (POP_CAPPED or COL_POP) else alt.value(30),
                         title="Population (capped)"),
-          color=alt.Color((GDPPC_K_CAPPED or "GDP_pc_k"),
-                          title="GDP per capita (k USD)",
-                          scale=alt.Scale(scheme="blues")),
+          color=alt.Color(
+              (GDPPC_K_CAPPED or "GDP_pc_k"),
+              title="GDP per capita (k USD)",
+              scale=alt.Scale(scheme="plasma"),
+              legend=alt.Legend(
+                  orient="right",
+                  offset=-300,
+                  gradientLength=200
+              )
+          ),
           tooltip=[
               alt.Tooltip(f"{COL_COUNTRY}:N", title="Country"),
               alt.Tooltip(f"{COL_REGION}:N",  title="Region"),
-              alt.Tooltip("GDP_per_capita:Q", title="GDP per capita (USD)", format=",.0f"),
+              alt.Tooltip("GDP_pc_k:Q", title="GDP per capita (k USD)", format=",.1f"),
               alt.Tooltip((POP_CAPPED or COL_POP)+":Q", title="Population (capped)", format=",")
           ],
       )
       .transform_filter(filter_expr())
       .transform_filter(brush)
+      .add_params(pin_sel)   # <--- add this
 )
+
+map_pin = (
+    fold_chart
+      .transform_filter(pin_sel)
+      .mark_circle(filled=True, stroke="#000", strokeWidth=1.5)
+      .encode(
+          longitude=alt.Longitude(COL_LON),
+          latitude=alt.Latitude(COL_LAT),
+          size=alt.value(200),          # bigger than normal bubbles
+          color=alt.value("#ff0000"),   # red highlight
+      )
+      .transform_filter(filter_expr())
+)
+
+if region_sel:
+    map_pin = map_pin.add_params(region_sel).transform_filter(region_sel)
 
 
 if region_sel:
@@ -421,10 +523,11 @@ graticule = (
 )
 
 map_main = (
-    alt.layer(world_bg, graticule, bubbles_map)
+    alt.layer(world_bg, graticule, bubbles_map, map_pin)
       .project(type="equalEarth")
       .properties(width=FULL_W, height=MAP_H)
 )
+
 
 # ---- Map help (icon + popover) ----
 _map_help_sel = alt.selection_point(
@@ -514,6 +617,7 @@ zero_rule = (
 
 sc_base = (
     fold_chart
+      .transform_filter(VALID_METRIC_FILTER)
       .mark_point(filled=True)
       .encode(
           x=alt.X("xval:Q", title="GDP per capita (k USD, toggle log)"),
@@ -532,6 +636,7 @@ sc_base = (
 
 sc_brush = (
     fold_chart
+      .transform_filter(VALID_METRIC_FILTER)
       .transform_filter(brush)
       .mark_point(filled=True)
       .encode(
@@ -548,6 +653,7 @@ sc_brush = (
 
 sc_pin = (
     fold_chart.transform_filter(pin_sel)
+    .transform_filter(VALID_METRIC_FILTER)
       .mark_point(stroke="#000", strokeWidth=1.2, filled=True)
       .encode(
           x="xval:Q", y="y:Q",
@@ -566,6 +672,7 @@ if region_sel:
 
 labels = (
     fold_chart
+      .transform_filter(VALID_METRIC_FILTER)
       .transform_filter(brush)
       .transform_filter(region_sel if region_sel else alt.datum)
       .transform_filter(filter_expr())
@@ -577,6 +684,7 @@ labels = (
 
 trend = (
     fold_chart
+      .transform_filter(VALID_METRIC_FILTER)
       .transform_filter(brush)
       .transform_filter(region_sel if region_sel else alt.datum)
       .transform_filter(filter_expr())
@@ -588,6 +696,7 @@ trend = (
 
 r2_label = (
     fold_chart
+      .transform_filter(VALID_METRIC_FILTER)
       .transform_filter(brush)
       .transform_filter(region_sel if region_sel else alt.datum)
       .transform_filter(filter_expr())
@@ -700,24 +809,25 @@ scatter_block = alt.vconcat(y_label_text, sc_core, scatter_caption, spacing=SC_I
 # base ranking (Top-20 GDP per capita within current filters/brush)
 rank_base = (
     fold_chart
+      .transform_filter(VALID_METRIC_FILTER)
       .transform_filter(brush)
       .transform_filter(region_sel if region_sel else alt.datum)
       .transform_filter(filter_expr())
       .transform_window(
           rank='rank()',
-          sort=[alt.SortField((GDPPC_K_CAPPED or 'GDP_pc_k'), order='descending')]
+          sort=[alt.SortField('GDP_pc_k', order='descending')]
       )
       .transform_filter(alt.datum.rank <= 20)
       .properties(height=BOT_H, width=COL_W)
 )
 
 
+
 rank_bars = (
     rank_base
       .mark_bar()
       .encode(
-          x=alt.X(f"{(GDPPC_K_CAPPED or 'GDP_pc_k')}:Q",
-                  title="GDP per capita (k USD)"),
+          x=alt.X("GDP_pc_k:Q", title="GDP per capita (k USD)"),
           y=alt.Y(f"{COL_COUNTRY}:N", sort='-x', title=None),
           color=(
               alt.Color(f"{COL_REGION}:N", scale=alt.Scale(scheme="tableau10"))
@@ -725,18 +835,29 @@ rank_bars = (
           ),
           tooltip=[COL_COUNTRY, "GDP_per_capita"] + ([COL_REGION] if COL_REGION else [])
       )
+      .add_params(pin_sel)   # <--- add this
+)
+rank_pin = (
+    rank_base
+      .transform_filter(pin_sel)
+      .mark_bar(fillOpacity=0, stroke="#000", strokeWidth=2)
+      .encode(
+          x=alt.X("GDP_pc_k:Q"),
+          y=alt.Y(f"{COL_COUNTRY}:N", sort='-x')
+      )
 )
 
-# value labels at the end of bars
+
 rank_labels = (
     rank_base
       .mark_text(align="left", dx=4, fontSize=10, color="#333")
       .encode(
-          x=alt.X(f"{(GDPPC_K_CAPPED or 'GDP_pc_k')}:Q"),
+          x=alt.X("GDP_pc_k:Q"),
           y=alt.Y(f"{COL_COUNTRY}:N", sort='-x'),
-          text=alt.Text(f"{(GDPPC_K_CAPPED or 'GDP_pc_k')}:Q", format=",.1f")
+          text=alt.Text("GDP_pc_k:Q", format=",.1f")
       )
 )
+
 
 # ---- Ranking help (icon + popover) ----
 _rank_help_sel = alt.selection_point(
@@ -813,10 +934,11 @@ _rank_panel_close_glyph = (
 )
 
 rank_core = alt.layer(
-    rank_bars, rank_labels,
+    rank_bars, rank_labels, rank_pin,
     _rank_icon_hit, _rank_icon_glyph,
     _rank_panel_bg, _rank_panel_txt, _rank_panel_close_hit, _rank_panel_close_glyph
 ).properties(width=COL_W, height=BOT_H)
+
 
 rank_caption = (
     alt.Chart(pd.DataFrame({"t":["Top-20 GDP per capita within current filters/brush"]}))
@@ -851,11 +973,14 @@ dashboard = alt.vconcat(
 
 # >>> Declare ALL params at the TOP-LEVEL so the UI renders once at the top
 dashboard = dashboard.add_params(
-    tips_param,metric_param, log_sel, subregion_param,
-    gdp_min, gdp_max, pop_min, hide_tiny, reset_toggle,
-    *([infl_min, infl_max] if "Inflation" in wdf.columns else []),
-    *([debt_min, debt_max] if "Debt/GDP" in wdf.columns else [])
+    tips_param, metric_param, log_sel, subregion_param,
+    gdp_min, pop_min, hide_tiny, reset_toggle,
+    *([infl_min] if "Inflation" in wdf.columns else []),
+    *([debt_min] if "Debt/GDP" in wdf.columns else [])
 )
+
+
+
 
 # Save
 os.makedirs(os.path.dirname(OUT_HTML), exist_ok=True)
